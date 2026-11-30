@@ -355,7 +355,7 @@
             outline: none !important;
         }
         .badge-fecha-editable.alerta-manana input[type="date"] {
-            background-color: #ea8808 !important;
+            background-color: #eab308 !important;
             color: #18181b !important;
             border-color: #fef08a !important;
             font-weight: 800 !important;
@@ -1430,7 +1430,8 @@
                         }
                     }
 
-                    const diasTaller = (cNum === COL_EN_TALLER) ? diasEnTaller(c) : null;
+                    // El icono de días en taller se mantiene en Taller, Acabado y Archivado (al salir del taller el contador queda fijo)
+                    const diasTaller = (cNum >= COL_EN_TALLER && cNum <= COL_ARCHIVADO) ? diasEnTaller(c) : null;
                     const badgeDias = diasTaller !== null
                         ? `<div style="display:flex; justify-content:flex-end; margin-top:6px;"><span class="badge-dias" title="${diasTaller} día(s) en taller reparador">${diasTaller}</span></div>`
                         : '';
