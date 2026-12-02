@@ -2842,7 +2842,7 @@
                 ['Margen recambio', r.margRec, '€'],
                 ['Vehículos Cia. Aseguradora', r.nComp, ''],
                 ['Vehículos Cliente', r.nCli, ''],
-                ...(ent > 0 ? [['Total entradas de taller', ent, ''], ['% penetración (reparados / entradas)', r1(r.n / ent * 100), '%']] : [])
+                ...(ent > 0 ? [['Total entradas de taller', ent, ''], ['% penetración (Vehículos / Entradas)', r1(r.n / ent * 100), '%']] : [])
             ];
             const wsR = XLSX.utils.aoa_to_sheet(aoa);
             aoa.forEach((fila, i) => {
@@ -2998,7 +2998,7 @@
             const ok = v !== undefined && v !== null && v !== '' && e > 0;
             document.getElementById('dash-pen-val').innerText = ok ? (n / e * 100).toFixed(1).replace('.', ',') + ' %' : '-';
             document.getElementById('dash-pen-sub').innerText = ok
-                ? `${n} vehículos reparados / ${e} entradas`
+                ? `${n} vehículos / ${e} entradas`
                 : (esUnicoMes ? 'Introduce las entradas de este mes para calcularlo' : 'Selecciona Año y Mes para introducir entradas');
         }
 
