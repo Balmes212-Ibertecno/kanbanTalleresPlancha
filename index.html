@@ -108,6 +108,9 @@
         #f-mat { max-width: 180px !important; min-width: 110px !important; }
         #f-mod { max-width: 200px !important; min-width: 120px !important; }
         .input-num { width: 75px !important; text-align: right; }
+        #dash-entradas::-webkit-outer-spin-button,
+        #dash-entradas::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        #dash-entradas { -moz-appearance: textfield; appearance: textfield; }
         
         .toolbar { display: flex; gap: 8px; align-items: center; }
         button { font-family: inherit; background: #0284c7; color: white; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-weight: 600; font-size: 11px; }
@@ -530,8 +533,8 @@
             <div id="dash-kpis" style="display:contents;"></div>
             <div class="stat-card" id="dash-card-entradas">
                 <div class="title">🚪 Total entradas de taller</div>
-                <input type="number" min="0" max="9999" step="1" id="dash-entradas" placeholder="0000" style="display:block; width:84px; margin:6px auto; text-align:center; font-size:16px; font-weight:700;">
-                <div class="subtext">Dato manual · cálculo del mes actual</div>
+                <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" id="dash-entradas" placeholder="0000" autocomplete="off" style="display:block; width:84px; margin:6px auto; text-align:center; font-size:16px; font-weight:700;">
+                <div class="subtext" id="dash-entradas-sub">Dato manual · mes seleccionado</div>
             </div>
             <div class="stat-card" id="dash-card-pen">
                 <div class="title">🎯 % penetración</div>
@@ -866,8 +869,8 @@
         let fotosTemporales = [];
         let estadisticasVisibles = false;
         let verArchivadosAnteriores = false;
-        // Valor compartido del total de entradas (visible para ambos perfiles admin).
-        let totalEntradasTaller = null;
+        // Entradas totales guardadas por mes (ej: { "2026-11": 120, "2026-12": 95 }).
+        let entradasPorMes = {};
         let dashConfigUnsubscribe = null;
 
         let chartImportesInstance = null;
@@ -1190,38 +1193,173 @@
             return;
         }
 
-        // El total de entradas se guarda una sola vez en Firestore y se comparte
+        function claveMesFiltro(fv) {
+            const ahora = new Date();
+            const anio = (fv.anio && fv.anio !== 'TODOS') ? Number(fv.anio) : ahora.getFullYear();
+            const mes = (fv.mes && fv.mes !== 'TODOS') ? Number(fv.mes) : ahora.getMonth();
+            return `${anio}-${String(mes + 1).padStart(2, '0')}`;
+        }
+
+        function periodosFiltro(fv) {
+            const meses = fv.mes === 'TODOS'
+                ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                : [Number(fv.mes)];
+            let anios = [];
+            if (fv.anio === 'TODOS') {
+                const setAnios = new Set([new Date().getFullYear()]);
+                Object.keys(entradasPorMes).forEach(k => {
+                    const y = Number(k.split('-')[0]);
+                    if (isFinite(y)) setAnios.add(y);
+                });
+                coches.forEach(c => {
+                    const ms = fechaRefCoche(c);
+                    if (ms !== null) setAnios.add(new Date(ms).getFullYear());
+                });
+                anios = [...setAnios];
+            } else {
+                anios = [Number(fv.anio)];
+            }
+            const claves = [];
+            anios.forEach(y => meses.forEach(m => claves.push(`${y}-${String(m + 1).padStart(2, '0')}`)));
+            return claves;
+        }
+
+        function entradasPeriodosFiltro(fv) {
+            const claves = periodosFiltro(fv);
+            let total = 0;
+            let conDato = 0;
+            claves.forEach(k => {
+                const v = entradasPorMes[k];
+                if (v !== null && v !== undefined && v !== '') {
+                    total += Number(v) || 0;
+                    conDato++;
+                }
+            });
+            return { total, conDato, totalMeses: claves.length };
+        }
+
+        function dashEntradasMesRefrescar() {
+            const inp = document.getElementById('dash-entradas');
+            const sub = document.getElementById('dash-entradas-sub');
+            if (!inp) return;
+            const fv = dashValores();
+            const esUnicoMes = fv.anio !== 'TODOS' && fv.mes !== 'TODOS';
+
+            if (esUnicoMes) {
+                const clave = claveMesFiltro(fv);
+                const val = entradasPorMes[clave];
+                if (document.activeElement !== inp) {
+                    inp.value = (val === null || val === undefined || val === '') ? '' : String(val);
+                }
+                inp.disabled = !esAdminTotal();
+                inp.placeholder = '0000';
+                if (sub) sub.innerText = `Dato manual · ${MESES[Number(fv.mes)]} ${fv.anio}`;
+            } else {
+                const { total, conDato, totalMeses } = entradasPeriodosFiltro(fv);
+                inp.value = conDato > 0 ? String(total) : '';
+                inp.disabled = true;
+                inp.placeholder = '-';
+                if (sub) {
+                    if (fv.anio === 'TODOS' && fv.mes === 'TODOS') {
+                        sub.innerText = `Suma acumulada (${conDato} ${conDato === 1 ? 'mes' : 'meses'} con dato) · elige Año y Mes para editar`;
+                    } else if (fv.anio !== 'TODOS' && fv.mes === 'TODOS') {
+                        sub.innerText = `Suma año ${fv.anio} (${conDato}/${totalMeses} meses) · elige Mes para editar`;
+                    } else {
+                        sub.innerText = `Suma de ${MESES[Number(fv.mes)]} (${conDato} años) · elige Año para editar`;
+                    }
+                }
+            }
+        }
+
+        const STORAGE_ENTRADAS_KEY = 'taller_entradas_por_mes_v1';
+        let ultimoValorGuardadoEntradas = null;
+
+        function leerEntradasLocales() {
+            try {
+                const raw = localStorage.getItem(STORAGE_ENTRADAS_KEY);
+                const obj = raw ? JSON.parse(raw) : {};
+                return (obj && typeof obj === 'object') ? obj : {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function escribirEntradasLocales(obj) {
+            try {
+                localStorage.setItem(STORAGE_ENTRADAS_KEY, JSON.stringify(obj));
+            } catch (e) {}
+        }
+
+        // El total de entradas se guarda por mes (YYYY-MM) en Firestore y se comparte
         // en tiempo real entre ADMIN y ADMIN_LECTURA en todos los ordenadores.
         function escucharConfigDashboard() {
+            entradasPorMes = leerEntradasLocales();
+            dashPenetracion();
+
             if (!db || !esPerfilAdmin()) return;
             if (dashConfigUnsubscribe) dashConfigUnsubscribe();
 
             dashConfigUnsubscribe = db.collection("configuracion").doc("dashboard").onSnapshot((doc) => {
                 const datos = doc.exists ? doc.data() : {};
-                totalEntradasTaller = (datos.totalEntradasTaller === null || datos.totalEntradasTaller === undefined || datos.totalEntradasTaller === '')
-                    ? null : Math.max(0, Number(datos.totalEntradasTaller) || 0);
+                const locales = leerEntradasLocales();
+                const remotos = (datos.entradasPorMes && typeof datos.entradasPorMes === 'object')
+                    ? { ...datos.entradasPorMes } : {};
 
-                const inp = document.getElementById('dash-entradas');
-                if (inp) inp.value = totalEntradasTaller === null ? '' : String(totalEntradasTaller);
+                // Compatibilidad con el dato único anterior si aún no existía entradasPorMes
+                if (Object.keys(remotos).length === 0 && datos.totalEntradasTaller !== null && datos.totalEntradasTaller !== undefined && datos.totalEntradasTaller !== '') {
+                    const claveActual = claveMesFiltro({ anio: 'TODOS', mes: 'TODOS' });
+                    remotos[claveActual] = Math.max(0, Number(datos.totalEntradasTaller) || 0);
+                }
+
+                // Mantener claves locales si el documento aún no se ha sincronizado
+                entradasPorMes = { ...locales, ...remotos };
+                escribirEntradasLocales(entradasPorMes);
                 dashPenetracion();
             }, (err) => {
                 console.error("No se pudo leer el total de entradas compartido:", err);
-                // No se borra el valor mostrado si hay un problema temporal de permisos/conexión.
             });
         }
 
         function guardarTotalEntradasTaller() {
-            if (!db || !esAdminTotal()) return;
+            if (!esAdminTotal()) return;
+            const fv = dashValores();
+            if (fv.anio === 'TODOS' || fv.mes === 'TODOS') return;
+
             const inp = document.getElementById('dash-entradas');
+            const sub = document.getElementById('dash-entradas-sub');
             const raw = inp.value.trim();
             const valor = raw === '' ? null : Math.max(0, Math.min(9999, Math.floor(Number(raw) || 0)));
+            const clave = claveMesFiltro(fv);
 
-            db.collection("configuracion").doc("dashboard").set({
-                totalEntradasTaller: valor,
+            if (valor !== null) {
+                inp.value = String(valor);
+            }
+
+            if (valor === null) {
+                delete entradasPorMes[clave];
+            } else {
+                entradasPorMes[clave] = valor;
+            }
+            escribirEntradasLocales(entradasPorMes);
+            ultimoValorGuardadoEntradas = valor;
+
+            if (!db) {
+                if (sub) sub.innerText = `Guardado local · ${MESES[Number(fv.mes)]} ${fv.anio}`;
+                return;
+            }
+
+            const docRef = db.collection("configuracion").doc("dashboard");
+            const setPayload = {
+                entradasPorMes: { [clave]: valor === null ? null : valor },
                 actualizado: firebase.firestore.FieldValue.serverTimestamp()
-            }, { merge: true }).catch(err => {
+            };
+
+            docRef.set(setPayload, { merge: true }).then(() => {
+                if (sub) sub.innerText = `Guardado ✓ · ${MESES[Number(fv.mes)]} ${fv.anio}`;
+            }).catch(err => {
                 console.error("Error al guardar el total de entradas:", err);
-                alert("No se ha podido compartir el total de entradas. Comprueba los permisos de Firestore para la colección configuracion.");
+                if (sub) sub.innerText = `Error al guardar en nube (guardado local)`;
+                alert("No se ha podido compartir el total de entradas en Firestore. Revisa las reglas de seguridad de la colección 'configuracion'.");
             });
         }
 
@@ -2353,7 +2491,7 @@
             const mediaDias = arr => { const d = arr.filter(o => o.dias !== null).map(o => o.dias); return d.length ? d.reduce((a, b) => a + b, 0) / d.length : null; };
             const K = { n: inc.length, dias: mediaDias(inc), nDias: inc.filter(o => o.dias !== null && o.dias >= 0).length, venta: sum(inc, 'ag'), coste: sum(inc, 'ah'), rec: sum(inc, 'ai'), nCia: inc.filter(o => o.esCia).length, nCli: inc.filter(o => o.esCli).length };
             K.benef = K.venta - K.coste; K.porc = K.venta > 0 ? K.benef / K.venta : 0; K.mrec = K.rec * MARGEN;
-            const inputEntradasVal = Number(document.getElementById('dash-entradas').value) || 0;
+            const inputEntradasVal = entradasPeriodosFiltro(f0).total;
             K.ent = inputEntradasVal;
             K.nPen = R.filter(o => o.pinc).length;
             K.pen = K.ent > 0 ? K.nPen / K.ent : '-';
@@ -2689,7 +2827,7 @@
             if (!filas.length) { alert('No hay vehículos con los filtros actuales.'); return; }
             const r = resumir(filas, lista);
             const r1 = n => Math.round(n * 10) / 10;
-            const ent = Number(document.getElementById('dash-entradas').value) || 0;
+            const ent = entradasPeriodosFiltro(f).total;
             const aoa = [
                 ['Estadísticas · Control de Taller'], ['Generado el', formatoDia(Date.now())], [],
                 ['Filtros aplicados'], ...descFiltros(f), [],
@@ -2741,6 +2879,12 @@
         function abrirDashboard() {
             if (!esPerfilAdmin()) return;
             dashAbierto = true;
+            dashPoblarAnios();
+            const ahora = new Date();
+            const selAnio = document.getElementById('dash-anio');
+            const selMes = document.getElementById('dash-mes');
+            if (selAnio && selAnio.value === 'TODOS') selAnio.value = String(ahora.getFullYear());
+            if (selMes && selMes.value === 'TODOS') selMes.value = String(ahora.getMonth());
             document.getElementById('dash-overlay').classList.add('visible');
             dashActualizar();
         }
@@ -2842,20 +2986,20 @@
         }
 
         function dashPenetracion() {
-            const puedeVer = esPerfilAdmin();
             const inp = document.getElementById('dash-entradas');
-            document.getElementById('dash-card-entradas').style.display = esAdminTotal() ? '' : 'none';
-            // ADMIN puede modificarlo; ADMIN_LECTURA lo consulta, pero no lo altera.
-            inp.disabled = !esAdminTotal();
-            if (totalEntradasTaller !== null && document.activeElement !== inp) {
-                inp.value = String(totalEntradasTaller);
-            }
+            document.getElementById('dash-card-entradas').style.display = esPerfilAdmin() ? '' : 'none';
+            dashEntradasMesRefrescar();
+
             const fv = dashValores();
+            const esUnicoMes = fv.anio !== 'TODOS' && fv.mes !== 'TODOS';
             const v = inp.value;
-            const e = Number(v), n = filtrarCoches({ ...fv, estado: 'TODOS', dias: '' }).length;
+            const e = Number(v);
+            const n = filtrarCoches({ ...fv, estado: 'TODOS', dias: '' }).length;
             const ok = v !== undefined && v !== null && v !== '' && e > 0;
             document.getElementById('dash-pen-val').innerText = ok ? (n / e * 100).toFixed(1).replace('.', ',') + ' %' : '-';
-            document.getElementById('dash-pen-sub').innerText = ok ? `${n} vehículos reparados / ${e} entradas` : 'Introduce el total de entradas para calcularlo';
+            document.getElementById('dash-pen-sub').innerText = ok
+                ? `${n} vehículos reparados / ${e} entradas`
+                : (esUnicoMes ? 'Introduce las entradas de este mes para calcularlo' : 'Selecciona Año y Mes para introducir entradas');
         }
 
         function dashOrdenar(i) {
@@ -2890,10 +3034,30 @@
         }
 
         document.getElementById('dash-filtros').addEventListener('input', dashActualizar);
-        document.getElementById('dash-entradas').addEventListener('input', dashPenetracion);
+        document.getElementById('dash-entradas').addEventListener('focus', (e) => {
+            ultimoValorGuardadoEntradas = e.target.value;
+        });
+        document.getElementById('dash-entradas').addEventListener('input', (e) => {
+            const limpio = e.target.value.replace(/\D+/g, '').slice(0, 4);
+            if (e.target.value !== limpio) e.target.value = limpio;
+            dashPenetracion();
+        });
+        document.getElementById('dash-entradas').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                guardarTotalEntradasTaller();
+                e.target.blur();
+            }
+        });
         document.getElementById('dash-entradas').addEventListener('change', () => {
             dashPenetracion();
             guardarTotalEntradasTaller();
+        });
+        document.getElementById('dash-entradas').addEventListener('blur', (e) => {
+            if (e.target.value !== ultimoValorGuardadoEntradas) {
+                dashPenetracion();
+                guardarTotalEntradasTaller();
+            }
         });
         document.addEventListener('keydown', e => { if (e.key === 'Escape' && dashAbierto) cerrarDashboard(); });
 
