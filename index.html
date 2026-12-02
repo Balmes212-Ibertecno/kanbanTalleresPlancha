@@ -2637,7 +2637,7 @@
                 ['🏢 Veh. Cia. aseguradora', `COUNTIFS(${dr('inc')},1,${dr('esCia')},1)`, K.nCia, FMT.int, '334155', 'Vehículos', null],
                 ['👤 Veh. Cliente', `COUNTIFS(${dr('inc')},1,${dr('esCli')},1)`, K.nCli, FMT.int, '334155', 'Vehículos', null],
                 ['🚪 Total entradas de taller', inputEntradasVal, K.ent, FMT.int, '334155', 'Dato manual del mes actual', null],
-                ['🎯 % penetración', null, K.pen, FMT.pct, '0284C7', 'Reparados / entradas', 'pen']
+                ['🎯 % penetración', null, K.pen, FMT.pct, '0284C7', 'Vehículos / Entradas', 'pen']
             ];
             const cardRows = [10, 14];
             const vref = i => `$${colName(1 + (i % 6) * 4)}$${cardRows[Math.floor(i / 6)] + 2}`;
